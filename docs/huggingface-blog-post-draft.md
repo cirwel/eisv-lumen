@@ -18,7 +18,7 @@ We built three layers:
 
 1. **A dataset** of 20-step EISV trajectory windows from Lumen, each labelled with one of nine shapes: 20,655 real windows plus 11,526 synthetic ones.
 2. **A rule-based expression generator** with an online feedback loop. It records 0.933 coherence in its historical evaluation and runs on the Pi.
-3. **A Qwen3-4B LoRA teacher**, distilled into a **RandomForest student** small enough for the Pi. The teacher records 0.952 coherence on 500 real-derived windows. The published student keeps near-ceiling coherence on held-out, teacher-labelled synthetic windows, but agrees with the teacher's exact choices much less often (details below).
+3. **A Qwen3-4B LoRA teacher**, distilled into a **RandomForest student** small enough for the Pi. The teacher records 0.952 coherence on 500 real-derived windows. The published student keeps near-ceiling coherence on held-out teacher-labelled windows, but agrees with the teacher's exact choices much less often (details below).
 
 Those numbers need context, and most of this post supplies it. "Coherence" here is a token-to-shape fit score computed *given the supplied shape*. It is not a measure of safety or reasoning quality, and it is not UNITARES governance coherence. The teacher's evaluation windows have not been verified as disjoint from its training windows. The teacher and student numbers come from different test sets and are not a like-for-like comparison. The student's originally published agreement figures were inflated by a train/eval split mismatch; this post uses the corrected held-out figures.
 
@@ -211,7 +211,7 @@ How to read this:
 
 A 4B-parameter model does not run on a Raspberry Pi alongside everything else Lumen does, so the teacher was distilled:
 
-1. The V6 teacher labels synthetic EISV trajectories covering all 9 shapes: 4,320 for training and 1,080 held out.
+1. The V6 teacher labels 5,400 EISV windows: real Hub windows plus synthetic backfill for rare shapes, covering all 9 shapes. Per-row provenance is not recorded. 4,320 are used for training and 1,080 held out.
 2. Features: 12 numeric (4 EISV means, 4 first derivatives, 4 second derivatives, standardised) plus a 9-way shape one-hot.
 3. Three chained RandomForest classifiers predict the **pattern**, the **first token**, and the **second token** (conditioned on the first).
 4. The forests are exported as plain JSON with a stdlib-only inference module: no scikit-learn on the device.
@@ -224,7 +224,7 @@ There are three variants:
 | `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 100 | pickle / JSON | ~22 MB / ~13 MB | 0.998 (held-out; see below) |
 | `student_tiny`, deployed on Lumen's Pi | 20 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
 
-On the published student's true held-out split (1,080 teacher-labelled synthetic windows, the same rows recorded in `outputs/student_small/training_metrics.json`):
+On the published student's true held-out split (1,080 teacher-labelled windows, real plus synthetic backfill, the same rows recorded in `outputs/student_small/training_metrics.json`):
 
 | Metric | Student (`student_small`) | Rule-based generator (same split) |
 |---|---|---|
@@ -273,7 +273,7 @@ result = student.predict("settled_presence", {
 - **No outcome validation.** Nothing here shows that EISV, its shapes or these expressions predict outcomes, or that they detect a misbehaving or misaligned agent. This is an expression task over a sensor-derived state estimate.
 - **The coordinates are proxies.** E, I, S and V for Lumen are computed from sensor-derived warmth, clarity, stability and presence. The names and tokens are conventions, not measurements of experience.
 - **Teacher evaluation independence is unverified.** The 500 real-derived evaluation windows were not verified as disjoint from training windows. A proper re-run would pin the dataset revision, split by non-overlapping time blocks *before* building windows, and keep source timestamps.
-- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.998 (held-out synthetic, teacher-labelled) come from different test sets.
+- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.998 (held-out, teacher-labelled, real plus synthetic backfill) come from different test sets.
 - **Coherence saturates.** The student scores near 1.0 while agreeing with the teacher's exact choices only 9–47% of the time, depending on the measure. Earlier published agreement figures were inflated by a split mismatch, now fixed. The teacher's 0.952 versus the rules' historical 0.933 is not a verified held-out comparison either.
 - **Rare shapes are thin.** 95.2% of the teacher's evaluation set is two shapes; the rest have 2–8 examples each.
 - **There is one agent.** All 20,655 real windows come from one Raspberry Pi in one home over 39 days; the rest are synthetic. Shapes and affinities may not transfer to other bodies, sensors or environments.
