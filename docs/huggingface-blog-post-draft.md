@@ -18,9 +18,9 @@ We built three layers:
 
 1. **A dataset** of 20-step EISV trajectory windows from Lumen, each labelled with one of nine shapes: 20,655 real windows plus 11,526 synthetic ones.
 2. **A rule-based expression generator** with an online feedback loop. It records 0.933 coherence in its historical evaluation and runs on the Pi.
-3. **A Qwen3-4B LoRA teacher**, distilled into a **RandomForest student** small enough for the Pi. The teacher records 0.952 coherence on 500 real-derived windows. The published student scores 0.986 on 1,080 held-out, teacher-labelled synthetic windows.
+3. **A Qwen3-4B LoRA teacher**, distilled into a **RandomForest student** small enough for the Pi. The teacher records 0.952 coherence on 500 real-derived windows. The published student keeps near-ceiling coherence on held-out, teacher-labelled synthetic windows, but agrees with the teacher's exact choices much less often (details below).
 
-Those numbers need context, and most of this post supplies it. "Coherence" here is a token-to-shape fit score computed *given the supplied shape*. It is not a measure of safety or reasoning quality, and it is not UNITARES governance coherence. The teacher's evaluation windows have not been verified as disjoint from its training windows. The teacher and student numbers come from different test sets and are not a like-for-like comparison.
+Those numbers need context, and most of this post supplies it. "Coherence" here is a token-to-shape fit score computed *given the supplied shape*. It is not a measure of safety or reasoning quality, and it is not UNITARES governance coherence. The teacher's evaluation windows have not been verified as disjoint from its training windows. The teacher and student numbers come from different test sets and are not a like-for-like comparison. The student's originally published agreement figures were inflated by a train/eval split mismatch; this post uses the corrected held-out figures.
 
 ---
 
@@ -50,7 +50,7 @@ Most systems that "express" anything react to a snapshot: battery is low, so say
 - **A**: `E=0.4, I=0.6, S=0.3, V=0.2`, after E rose 0.2 → 0.3 → 0.35 → 0.4
 - **B**: `E=0.4, I=0.6, S=0.3, V=0.2`, after E fell 0.7 → 0.6 → 0.5 → 0.4
 
-A snapshot-reactive system says the same thing in both cases. A trajectory-aware system sees an upward basin transition in A and falling energy in B, and can pick different tokens for each. The *direction of change* is the extra information, and it is what we try to express.
+A snapshot-reactive system says the same thing in both cases. A trajectory-aware system sees an upward basin transition in A and a downward basin transition in B (an E range of at least 0.2 takes precedence over the falling-energy rule), and can pick different tokens for each. The *direction of change* is the extra information, and it is what we try to express.
 
 The constraint is deliberate. Lumen cannot say "I'm thinking about philosophy". It can only emit short combinations of 15 primitive tokens, which an on-device mapping translates into Lumen's own primitives (`warm`, `quiet`, `here`, `wonder`, and so on) to drive LED colour, screen drawing and inner-voice text.
 
@@ -86,7 +86,7 @@ The real corpus is heavily imbalanced:
 
 `drift_dissonance` has never been observed in real Lumen data and exists only in the synthetic portion. Treat any accuracy on that label as accuracy on synthetic data.
 
-Shape names describe coordinate patterns, not psychological states. The classifier is a short, readable rule list over within-window ranges and mean derivatives. Basin transitions require an E range of at least 0.2. Entropy-spike recovery requires an S range of at least 0.2 with an interior maximum. Rising entropy, falling energy and void rising use mean-derivative thresholds of ±0.05. Settled presence and convergence cover the remaining near-stationary windows. The [publisher script](https://github.com/CIRWEL/eisv-lumen) is the source of truth for the exact rules.
+Shape names describe coordinate patterns, not psychological states. The classifier is a short, readable rule list over within-window ranges and mean derivatives. Basin transitions require an E range of at least 0.2. Entropy-spike recovery requires an S range of at least 0.2 with an interior maximum. Rising entropy, falling energy and void rising use mean-derivative thresholds of ±0.05. Settled presence and convergence cover the remaining near-stationary windows. [`eisv_lumen/shapes/shape_classes.py`](https://github.com/CIRWEL/eisv-lumen/blob/main/eisv_lumen/shapes/shape_classes.py) is the source of truth for the exact rules and their order.
 
 **Window length matters.** Reclassifying the same time series with shorter windows changes the labels:
 
@@ -97,9 +97,9 @@ Shape names describe coordinate patterns, not psychological states. The classifi
 | 10-step | 81% |
 | 15-step | 91% |
 
-The main disagreement is `settled_presence` → `convergence`: a 4-step window sees only the tail of a settling trajectory. This comes back in the results, because the teacher's real-derived evaluation inputs are 4-step windows.
+The main disagreement is `settled_presence` → `convergence`: a 4-step window sees only the tail of a settling trajectory. This comes back in the results, because the teacher's real-derived evaluation inputs are 4-step windows whose shape labels are recomputed from those 4 states.
 
-**Using it.** Filter on `provenance == "lumen_real"` for any claim about Lumen. The data comes from one Pi in one home over 39 days, so it says nothing about other agents or other environments. The [dataset card](https://huggingface.co/datasets/hikewa/unitares-eisv-trajectories) has the full schema, an example row, and use and out-of-scope notes.
+**Using it.** Filter on `provenance == "lumen_real"` for any claim about Lumen. The real windows come from one Pi in one home over 39 days, so they say nothing about other agents or other environments. The [dataset card](https://huggingface.co/datasets/hikewa/unitares-eisv-trajectories) has the full schema, an example row, and use and out-of-scope notes.
 
 ```python
 from datasets import load_dataset
@@ -117,7 +117,7 @@ states = json.loads(real[0]["eisv_states"])  # 20 x {t, E, I, S, V}
 Before training anything, we built a fully inspectable generator:
 
 - **Shape → token affinities.** A 9 × 15 table of how well each token fits each shape (for example `~stillness~` and `~resonance~` for `settled_presence`, `~ripple~` for `rising_entropy`).
-- **Five expression patterns.** SINGLE (`~stillness~`), PAIR (`~warmth~ ~resonance~`), TRIPLE (`~curiosity~ ~reaching~ ~emergence~`), REPETITION (`~warmth~ ~warmth~`), and QUESTION (`~threshold~?`).
+- **Five expression patterns.** SINGLE (`~stillness~`), PAIR (`~warmth~ ~resonance~`), TRIPLE (`~curiosity~ ~reaching~ ~emergence~`), REPETITION (`~warmth~ ~warmth~`), and QUESTION (a shape-weighted token followed by an inquiry token, `~questioning~` or `~curiosity~`, e.g. `~warmth~ ~questioning~`).
 - **An online feedback loop** that updates the affinity weights as Lumen runs.
 
 The [repository README](https://github.com/CIRWEL/eisv-lumen) records the historical Layer 2 coherence figures:
@@ -163,8 +163,10 @@ The recorded progression ran under different data and evaluation conditions at e
 | V4 | 3,600 synthetic | 450 synthetic | 0.904 |
 | V5 | 3,840 synthetic, rare shapes oversampled | 480 synthetic | 0.911 |
 | V5 | same model | 500 real-derived | **0.768** |
-| V6 | 2,880, ~50/50 real/synthetic | 360 synthetic | 0.912 |
+| V6 | 2,880, ~50/50 real/synthetic | 360 held out from the blended pool* | 0.912 |
 | V6 | same model | 500 real-derived | **0.952** |
+
+\* The V6 split is drawn from the blended real/synthetic pool and the saved files strip provenance, so this set's real/synthetic mix is not recorded.
 
 Three things stood out:
 
@@ -185,7 +187,7 @@ From the [saved V6 result](https://github.com/cirwel/eisv-lumen/blob/fc876d2e539
 | Pattern accuracy | 25.8% |
 | Diversity | 0.018 |
 
-Pattern accuracy is low by design: several patterns can fit a shape equally well, so exact pattern match is a weak target.
+Pattern accuracy is low by design: several patterns can fit a shape equally well, so exact pattern match is a weak target. Diversity is distinct tokens divided by total tokens across the whole evaluation.
 
 | Shape | n | Coherence |
 |---|---:|---:|
@@ -203,13 +205,13 @@ How to read this:
 - **Two shapes are almost the whole set.** `convergence` and `settled_presence` make up 476 of the 500 examples (95.2%). The other shapes have 2–8 examples each, so their per-shape scores, including the 1.000s, are fragile and should not be read as robust estimates.
 - **Independence from training windows is unverified.** Training preparation and the real-data evaluation both sample the Hub `train` split, and the evaluation script has no training-window exclusion. The retained artifacts do not establish the historical Hub revision or a disjoint split. That does not mean the windows overlap; it means we cannot rule overlap out. So 0.952 is a recorded result on real-derived windows, not a verified held-out estimate, and it cannot isolate *why* V6 improved on V5.
 - **It is not a verified win over the rules.** 0.952 is numerically above Layer 2's historical 0.933, but under the limits above it does not show that the neural teacher generalises better than the rules.
-- **The evaluation inputs are 4-step windows.** The window-length table shows only 65% of 4-step labels matching the 20-step labels, so the supplied shape and what the model sees in the trajectory may disagree.
+- **The evaluation inputs are 4-step windows.** The evaluation recomputes each shape from the same 4 states that appear in the prompt, so the supplied shape is consistent with the input. But 4-step labels match the Hub's 20-step labels only 65% of the time, so this evaluation's shape labels (and its 476/500 concentration) describe short-window shapes, not the 20-step shapes in the dataset.
 
 ### The student: a RandomForest for the Pi
 
 A 4B-parameter model does not run on a Raspberry Pi alongside everything else Lumen does, so the teacher was distilled:
 
-1. The V6 teacher labels synthetic EISV trajectories: 480 per shape across 9 shapes (4,320 for training), plus 1,080 held-out test windows.
+1. The V6 teacher labels synthetic EISV trajectories covering all 9 shapes: 4,320 for training and 1,080 held out.
 2. Features: 12 numeric (4 EISV means, 4 first derivatives, 4 second derivatives, standardised) plus a 9-way shape one-hot.
 3. Three chained RandomForest classifiers predict the **pattern**, the **first token**, and the **second token** (conditioned on the first).
 4. The forests are exported as plain JSON with a stdlib-only inference module: no scikit-learn on the device.
@@ -219,23 +221,25 @@ There are three variants:
 | Variant | Trees | Format | Size | Recorded coherence |
 |---|---:|---|---|---|
 | `student` (full) | 200 | pickle | ~221 MB | not recorded in repo outputs |
-| `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 100 | pickle / JSON | ~22 MB / ~13 MB | 0.986 |
-| `student_tiny`, deployed on Lumen's Pi | 20 | JSON | ~1.5 MB exported | not recorded in repo outputs |
+| `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 100 | pickle / JSON | ~22 MB / ~13 MB | 0.998 (held-out; see below) |
+| `student_tiny`, deployed on Lumen's Pi | 20 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
 
-On the published student's own test set (1,080 held-out, teacher-labelled synthetic windows), from the [student card](https://huggingface.co/hikewa/eisv-lumen-student):
+On the published student's true held-out split (1,080 teacher-labelled synthetic windows, the same rows recorded in `outputs/student_small/training_metrics.json`):
 
-| Metric | Student (`student_small`) | Random baseline (same test set) |
+| Metric | Student (`student_small`) | Rule-based generator (same split) |
 |---|---|---|
-| Coherence | **0.986** | 0.495 |
-| Token-1 agreement with teacher | 0.688 | — |
-| Pattern agreement with teacher | 0.652 | — |
-| Full agreement (all three match) | 0.403 | — |
+| Coherence | **0.998** | 0.500 |
+| Token-1 agreement with teacher | 0.369 | — |
+| Pattern agreement with teacher | 0.467 | — |
+| Full agreement (all three match) | 0.090 | — |
 
-**Read 0.986 against its own baseline, not against the teacher.** On the same test set, a random baseline scores 0.495. The teacher's 0.952 comes from a different set: 500 real-derived windows with their own label distribution and 4-step inputs. The student's 0.986 does not show that the student beats or "generalises better than" its teacher. The windows the student is scored on are synthetic and labelled by the teacher, so the number measures how well the forest reproduces high-affinity choices inside that synthetic distribution.
+**A correction.** The student card originally reported 0.986 coherence with 0.688 token-1, 0.652 pattern and 0.403 full agreement. Those figures came from an evaluation script that re-split the data without the stratification used in training, so most of its "held-out" rows (871 of 1,080) were training rows. The agreement figures were inflated by that mismatch. The split is fixed in [eisv-lumen#10](https://github.com/cirwel/eisv-lumen/pull/10), and the table above uses the corrected held-out figures.
 
-The agreement figures are informative. The student matches the teacher's first token about 69% of the time and all three outputs about 40% of the time, yet still scores high on coherence. So it often picks *different* tokens from the teacher that sit in the same high-affinity region for the supplied shape. A plausible reading is that the shape-to-affinity structure is simple enough for a few decision boundaries over a one-hot shape plus EISV statistics to capture. That fits a metric conditioned on the supplied shape, which a shape one-hot can exploit directly. It is a hypothesis about this metric, not a demonstrated property of the teacher.
+**The baseline is the rule generator, not random.** The 0.500 comparison is the shape-conditioned, affinity-weighted Layer 2 generator without feedback, sampled 10 times per example on the same split.
 
-The deployed `student_tiny` trades accuracy for size: its recorded agreement with teacher labels on its 1,080-window test split is lower (pattern 0.406, token-1 0.319, per `outputs/student_tiny/training_metrics.json`). We have not recorded a coherence score for it.
+**What the numbers say.** Coherence stays near 1.0 while agreement with the teacher is low: the student matches the teacher's first token about 37% of the time and all three outputs about 9% of the time. The coherence metric is nearly saturated by construction. It is conditioned on the supplied shape, which the student receives as a one-hot input, and any high-affinity token for that shape scores well. So the student reproduces the shape-to-affinity structure, not the teacher's specific choices. Its coherence should not be read as fidelity to the teacher, and it says nothing about the student beating or generalising better than the teacher. The teacher's 0.952 comes from a different set (500 real-derived windows with 4-step inputs) in any case.
+
+The deployed `student_tiny` trades accuracy for size. Its recorded agreement with teacher labels on its 1,080-window held-out split is pattern 0.406 and token-1 0.319 (`outputs/student_tiny/training_metrics.json`). We have not recorded a coherence score for it.
 
 Zero-dependency usage, abbreviated from the student card:
 
@@ -259,7 +263,7 @@ result = student.predict("settled_presence", {
 - **Load the data** from [`hikewa/unitares-eisv-trajectories`](https://huggingface.co/datasets/hikewa/unitares-eisv-trajectories). Pin a Hub revision if you need reproducibility, since the dataset is regenerated as Lumen accumulates state.
 - **Run the teacher** from [`hikewa/eisv-lumen-teacher`](https://huggingface.co/hikewa/eisv-lumen-teacher). It needs a GPU or Apple-silicon machine for Qwen3-4B; the card has the prompt format.
 - **Run the student** from [`hikewa/eisv-lumen-student`](https://huggingface.co/hikewa/eisv-lumen-student). It is pure Python stdlib and runs anywhere.
-- **Reproduce the pipeline** with [CIRWEL/eisv-lumen](https://github.com/CIRWEL/eisv-lumen) (dataset publisher, Layer 2 generator, training, distillation, evaluation, and tests). Regenerating the *dataset* needs a live UNITARES deployment receiving Lumen's check-ins; everything downstream of the published dataset does not.
+- **Reproduce the pipeline** with [CIRWEL/eisv-lumen](https://github.com/CIRWEL/eisv-lumen) (dataset publisher, Layer 2 generator, training, distillation, evaluation, and tests). Regenerating the *dataset* needs a copy of Lumen's `anima.db` SQLite file, which the publisher reads via `--db-path`; an archived copy works, but the file itself is not published. Everything downstream of the published dataset works from the Hub copy.
 
 ---
 
@@ -269,25 +273,26 @@ result = student.predict("settled_presence", {
 - **No outcome validation.** Nothing here shows that EISV, its shapes or these expressions predict outcomes, or that they detect a misbehaving or misaligned agent. This is an expression task over a sensor-derived state estimate.
 - **The coordinates are proxies.** E, I, S and V for Lumen are computed from sensor-derived warmth, clarity, stability and presence. The names and tokens are conventions, not measurements of experience.
 - **Teacher evaluation independence is unverified.** The 500 real-derived evaluation windows were not verified as disjoint from training windows. A proper re-run would pin the dataset revision, split by non-overlapping time blocks *before* building windows, and keep source timestamps.
-- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.986 (synthetic, teacher-labelled) come from different test sets. The teacher's 0.952 versus the rules' historical 0.933 is not a verified held-out comparison either.
+- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.998 (held-out synthetic, teacher-labelled) come from different test sets.
+- **Coherence saturates.** The student scores near 1.0 while agreeing with the teacher's exact choices only 9–47% of the time, depending on the measure. Earlier published agreement figures were inflated by a split mismatch, now fixed. The teacher's 0.952 versus the rules' historical 0.933 is not a verified held-out comparison either.
 - **Rare shapes are thin.** 95.2% of the teacher's evaluation set is two shapes; the rest have 2–8 examples each.
-- **There is one agent.** All data comes from one Raspberry Pi in one home over 39 days. Shapes and affinities may not transfer to other bodies, sensors or environments.
-- **Diversity is low.** The teacher's diversity score is 0.018: it tends to settle on one high-affinity choice per shape, and the student inherits this. Lumen's expressions can be repetitive within a shape.
+- **There is one agent.** All 20,655 real windows come from one Raspberry Pi in one home over 39 days; the rest are synthetic. Shapes and affinities may not transfer to other bodies, sensors or environments.
+- **Diversity is low.** The teacher's diversity score (distinct over total tokens across its whole real-derived evaluation) is 0.018. That shows a small working vocabulary overall; it does not by itself establish per-shape concentration, and we have not measured the student's diversity.
 - **There is no human evaluation.** We have not asked people whether `warm wonder here` reads as more fitting than `bright here` for an upward transition.
 - **Reproducibility has gaps.** Synthetic seeding in training preparation uses Python's process-randomised `hash(shape)`, and the historical hash-seed settings are unknown.
 
 ## What's next
 
 - **A disjoint real-data evaluation**: time-block splits fixed before training, with a pinned dataset revision. This is the most important step, because it decides what the 0.952 actually means.
-- **Longer input windows** (15–20 steps) for the teacher, to remove the 4-step label mismatch.
-- **Coherence scores for the deployed `student_tiny`** and the full student on a shared test set with the teacher.
+- **Longer input windows** (15–20 steps) for the teacher, so its inputs and labels match the 20-step shapes in the dataset rather than short-window shapes.
+- **Coherence and agreement for the deployed `student_tiny`** and the full student on a shared test set with the teacher, plus a metric that is not saturated by construction.
 - **On-device comparison** of Layer 2 against the student over weeks of operation, and human ratings of expressiveness.
 
 ---
 
 ## Closing
 
-EISV-Lumen is a small, end-to-end, open pipeline. Sensor-derived state windows from a real device become shape labels, a rule-based voice, a fine-tuned teacher and a JSON-serialised student that runs on the same Raspberry Pi. The teacher's recorded result on real-derived windows is encouraging but not yet a held-out result. The student shows that a model this small can reproduce high-affinity expression choices for a supplied shape. What it means for Lumen to "voice" its state is deliberately modest: a few primitive tokens that fit the direction its sensor-derived coordinates are moving.
+EISV-Lumen is a small, end-to-end, open pipeline. Sensor-derived state windows from a real device become shape labels, a rule-based voice, a fine-tuned teacher and a JSON-serialised student that runs on the same Raspberry Pi. The teacher's recorded result on real-derived windows is encouraging but not yet a held-out result. The student shows that a model this small can reproduce the shape-to-affinity structure for a supplied shape, though not the teacher's specific choices. What it means for Lumen to "voice" its state is deliberately modest: a few primitive tokens that fit the direction its sensor-derived coordinates are moving.
 
 The [code](https://github.com/CIRWEL/eisv-lumen), [data](https://huggingface.co/datasets/hikewa/unitares-eisv-trajectories), [teacher](https://huggingface.co/hikewa/eisv-lumen-teacher), [student](https://huggingface.co/hikewa/eisv-lumen-student) and [demo](https://huggingface.co/spaces/hikewa/eisv-lumen-explorer) are all open. Corrections and critiques are welcome on the [issue tracker](https://github.com/CIRWEL/eisv-lumen/issues).
 
