@@ -30,7 +30,7 @@ to run on a Raspberry Pi 4 (Lumen's physical host).
 | **Method** | Knowledge distillation (teacher-labeled soft targets) |
 | **Architecture** | 3 independent RandomForest classifiers (sklearn) |
 | **Input features** | 12 numeric (EISV means, deltas, accelerations) + 9 shape one-hot |
-| **Training data** | 4,320 teacher-labeled examples (9 shapes x 480 each) |
+| **Training data** | 4,320 teacher-labeled examples (467–499 per shape after the pattern-stratified split) |
 | **Test data** | 1,080 held-out examples (same stratified split as training) |
 | **Formats** | sklearn pickle (~22 MB) and zero-dependency JSON (~13 MB) |
 | **Target hardware** | Raspberry Pi 4 (1.5 GHz ARM, 4 GB RAM) |
@@ -97,8 +97,8 @@ result = student.predict("settled_presence", {
     "dE": 0.0, "dI": 0.0, "dS": 0.0, "dV": 0.0,
     "d2E": 0.0, "d2I": 0.0, "d2S": 0.0, "d2V": 0.0,
 })
-# result = {"pattern": "SINGLE", "eisv_tokens": ["~stillness~"],
-#           "token_1": "~stillness~", "token_2": "none"}
+# result = {"pattern": "REPETITION", "token_1": "~holding~",
+#           "token_2": "~holding~", "eisv_tokens": ["~holding~", "~holding~"]}
 ```
 
 Only `json` and `os` from the standard library are used. The inference
@@ -160,11 +160,13 @@ outputs/student_small/
 - **Distillation source**: Teacher (Qwen3-4B LoRA v6, 0.952 coherence
   on real Lumen trajectories)
 - **Data generation**: 5,400 EISV windows labeled by teacher inference
-  (600 per shape x 9 shapes; real windows from the Hub dataset plus synthetic
-  backfill for rare shapes, per-row provenance not recorded), split 4,320
-  train / 1,080 held-out, stratified by pattern
-- **Forest hyperparameters**: `n_estimators=100`, `max_depth=None`,
-  `random_state=42` (sklearn defaults)
+  (600 per shape x 9 shapes; windows from the Hub dataset, which itself mixes
+  real and synthetic windows, plus locally generated synthetic backfill for rare
+  shapes; per-row provenance not recorded), split 4,320 train / 1,080 held-out,
+  stratified by pattern. The feature scaler was fitted on all 5,400 rows, so
+  the held-out rows are unseen by the forests but not by the scaler.
+- **Forest hyperparameters**: `n_estimators=50`, `max_depth=12`,
+  `class_weight="balanced"`, `random_state=42` (read from the saved pickles)
 - **Feature engineering**: 12 numeric features (4 EISV means + 4 first
   derivatives + 4 second derivatives) standardized via `StandardScaler`,
   plus 9-dimensional one-hot encoding of trajectory shape
