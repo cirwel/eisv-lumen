@@ -184,9 +184,14 @@ def main():
     models = load_student_models(args.models)
     data = load_distillation_data(args.data)
 
-    # Use 20% as test set (same split as training)
+    # Use 20% as test set. This must reproduce train_student.py's split exactly
+    # (stratified by pattern, seed 42); an unstratified split with the same seed
+    # selects different rows, and 871 of 1,080 of them were training rows.
     from sklearn.model_selection import train_test_split
-    _, test_data = train_test_split(data, test_size=0.2, random_state=42)
+    _, test_data = train_test_split(
+        data, test_size=0.2, random_state=42,
+        stratify=[d["pattern"] for d in data],
+    )
 
     print(f"Evaluating on {len(test_data)} held-out examples ...\n")
 
