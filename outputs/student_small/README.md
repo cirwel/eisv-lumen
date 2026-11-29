@@ -16,8 +16,9 @@ datasets:
 
 A lightweight RandomForest ensemble distilled from the
 [EISV-Lumen Teacher](https://huggingface.co/hikewa/eisv-lumen-teacher)
-(LoRA on Qwen3-4B). Achieves **0.986 coherence** on the EISV
-expression-generation task while fitting in **~13 MB of JSON** with
+(LoRA on Qwen3-4B). Scores **0.986 expression coherence** on 1,080 held-out
+teacher-labelled synthetic windows (a token-to-shape fit score, not a
+comparison with the teacher's real-window 0.952; see Results) while fitting in **~13 MB of JSON** with
 **zero external dependencies** -- only Python stdlib required. Designed
 to run on a Raspberry Pi 4 (Lumen's physical host).
 
