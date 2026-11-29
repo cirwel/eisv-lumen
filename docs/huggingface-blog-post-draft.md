@@ -187,7 +187,7 @@ From the [saved V6 result](https://github.com/cirwel/eisv-lumen/blob/fc876d2e539
 | Pattern accuracy | 25.8% |
 | Diversity | 0.018 |
 
-Pattern accuracy is low by design: several patterns can fit a shape equally well, so exact pattern match is a weak target. Diversity is distinct tokens divided by total tokens across the whole evaluation.
+Pattern accuracy is low by design: several patterns can fit a shape equally well, so exact pattern match is a weak target. Diversity is distinct tokens divided by total tokens across the whole evaluation: 14 distinct tokens over 797 emitted tokens.
 
 | Shape | n | Coherence |
 |---|---:|---:|
@@ -202,8 +202,8 @@ Pattern accuracy is low by design: several patterns can fit a shape equally well
 
 How to read this:
 
-- **Two shapes are almost the whole set.** `convergence` and `settled_presence` make up 476 of the 500 examples (95.2%). The other shapes have 2–8 examples each, so their per-shape scores, including the 1.000s, are fragile and should not be read as robust estimates.
-- **Independence from training windows is unverified.** Training preparation and the real-data evaluation both sample the Hub `train` split, and the evaluation script has no training-window exclusion. The retained artifacts do not establish the historical Hub revision or a disjoint split. That does not mean the windows overlap; it means we cannot rule overlap out. So 0.952 is a recorded result on real-derived windows, not a verified held-out estimate, and it cannot isolate *why* V6 improved on V5.
+- **Two shapes are almost the whole set.** `convergence` and `settled_presence` make up 476 of the 500 examples (95.2%). The other shapes have 2–8 examples each, so their per-shape scores, including the 1.000s, are fragile and should not be read as robust estimates. Most rare-shape prompts also appear verbatim in training: all 4 `entropy_spike_recovery` prompts, both `void_rising` and both `basin_transition_down` prompts, 5 of 6 `rising_entropy` and 5 of 8 `falling_energy`. The rare-shape figures are therefore largely, and for `entropy_spike_recovery` entirely, scores on training prompts.
+- **Independence from training windows is unverified.** Training preparation and the real-data evaluation both sample the Hub `train` split, and the evaluation script has no training-window exclusion. The retained artifacts do not establish the historical Hub revision or a disjoint split. Comparing prompts directly, 37 of the 500 evaluation prompts exactly match prompts in the retained local V6 training file (`data/training_v6/train.json`, not committed to the repo). Whether more evaluation windows share raw source windows with training is still unknown. So 0.952 is a recorded result on real-derived windows, partly overlapping training, not a held-out estimate, and it cannot isolate *why* V6 improved on V5.
 - **It is not a verified win over the rules.** 0.952 is numerically above Layer 2's historical 0.933, but under the limits above it does not show that the neural teacher generalises better than the rules.
 - **The evaluation inputs are 4-step windows.** The evaluation recomputes each shape from the same 4 states that appear in the prompt, so the supplied shape is consistent with the input. But 4-step labels match the Hub's 20-step labels only 65% of the time, so this evaluation's shape labels (and its 476/500 concentration) describe short-window shapes, not the 20-step shapes in the dataset.
 
@@ -211,20 +211,20 @@ How to read this:
 
 A 4B-parameter model does not run on a Raspberry Pi alongside everything else Lumen does, so the teacher was distilled:
 
-1. The V6 teacher labels 5,400 EISV windows: real Hub windows plus synthetic backfill for rare shapes, covering all 9 shapes. Per-row provenance is not recorded. 4,320 are used for training and 1,080 held out.
+1. The V6 teacher labels 5,400 EISV windows covering all 9 shapes. They are windows from the Hub dataset (which itself mixes real and synthetic windows) plus locally generated synthetic backfill for rare shapes. Per-row provenance is not recorded. 4,320 are used for training and 1,080 held out.
 2. Features: 12 numeric (4 EISV means, 4 first derivatives, 4 second derivatives, standardised) plus a 9-way shape one-hot.
 3. Three chained RandomForest classifiers predict the **pattern**, the **first token**, and the **second token** (conditioned on the first).
 4. The forests are exported as plain JSON with a stdlib-only inference module: no scikit-learn on the device.
 
 There are three variants:
 
-| Variant | Trees | Format | Size | Recorded coherence |
-|---|---:|---|---|---|
-| `student` (full) | 200 | pickle | ~221 MB | not recorded in repo outputs |
-| `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 100 | pickle / JSON | ~22 MB / ~13 MB | 0.998 (held-out; see below) |
-| `student_tiny`, deployed on Lumen's Pi | 20 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
+| Variant | Trees | Max depth | Format | Size | Recorded coherence |
+|---|---:|---:|---|---|---|
+| `student` (full) | 200 | 20 | pickle | ~221 MB | not recorded in repo outputs |
+| `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 50 (balanced class weights) | 12 | pickle / JSON | ~22 MB / ~13 MB | 0.998 (held-out; see below) |
+| `student_tiny`, deployed on Lumen's Pi | 20 | 8 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
 
-On the published student's true held-out split (1,080 teacher-labelled windows, real plus synthetic backfill, the same rows recorded in `outputs/student_small/training_metrics.json`):
+On the published student's true held-out split (1,080 teacher-labelled windows, the same rows recorded in `outputs/student_small/training_metrics.json`). "Held out" here means unseen by the forests: the feature scaler was fitted on all 5,400 rows.
 
 | Metric | Student (`student_small`) | Rule-based generator (same split) |
 |---|---|---|
@@ -272,12 +272,12 @@ result = student.predict("settled_presence", {
 - **Coherence is a narrow metric.** It scores token-to-shape fit *given the supplied shape*, against an affinity table that also shapes the training targets. It is not UNITARES governance coherence, does not validate safety or reasoning, and does not test shape discovery.
 - **No outcome validation.** Nothing here shows that EISV, its shapes or these expressions predict outcomes, or that they detect a misbehaving or misaligned agent. This is an expression task over a sensor-derived state estimate.
 - **The coordinates are proxies.** E, I, S and V for Lumen are computed from sensor-derived warmth, clarity, stability and presence. The names and tokens are conventions, not measurements of experience.
-- **Teacher evaluation independence is unverified.** The 500 real-derived evaluation windows were not verified as disjoint from training windows. A proper re-run would pin the dataset revision, split by non-overlapping time blocks *before* building windows, and keep source timestamps.
-- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.998 (held-out, teacher-labelled, real plus synthetic backfill) come from different test sets.
+- **The teacher evaluation partly overlaps training.** 37 of the 500 evaluation prompts exactly match training prompts, including every `entropy_spike_recovery` prompt; overlap at the raw source-window level is unknown. A proper re-run would pin the dataset revision, split by non-overlapping time blocks *before* building windows, and keep source timestamps.
+- **The comparisons are not like-for-like.** The teacher's 0.952 (real-derived, 4-step inputs) and the student's 0.998 (held-out from the forests, teacher-labelled, mixed provenance) come from different test sets.
 - **Coherence saturates.** The student scores near 1.0 while agreeing with the teacher's exact choices only 9–47% of the time, depending on the measure. Earlier published agreement figures were inflated by a split mismatch, now fixed. The teacher's 0.952 versus the rules' historical 0.933 is not a verified held-out comparison either.
 - **Rare shapes are thin.** 95.2% of the teacher's evaluation set is two shapes; the rest have 2–8 examples each.
 - **There is one agent.** All 20,655 real windows come from one Raspberry Pi in one home over 39 days; the rest are synthetic. Shapes and affinities may not transfer to other bodies, sensors or environments.
-- **Diversity is low.** The teacher's diversity score (distinct over total tokens across its whole real-derived evaluation) is 0.018. That shows a small working vocabulary overall; it does not by itself establish per-shape concentration, and we have not measured the student's diversity.
+- **Diversity is a weak signal.** The teacher's 0.018 diversity score is 14 distinct tokens over 797 emitted tokens across its whole real-derived evaluation. It used 14 of the 15 tokens, so the score mostly reflects the large denominator. It does not establish per-shape concentration, and we have not measured the student's diversity.
 - **There is no human evaluation.** We have not asked people whether `warm wonder here` reads as more fitting than `bright here` for an upward transition.
 - **Reproducibility has gaps.** Synthetic seeding in training preparation uses Python's process-randomised `hash(shape)`, and the historical hash-seed settings are unknown.
 
