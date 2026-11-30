@@ -16,8 +16,10 @@ datasets:
 
 A lightweight RandomForest ensemble distilled from the
 [EISV-Lumen Teacher](https://huggingface.co/hikewa/eisv-lumen-teacher)
-(LoRA on Qwen3-4B). Achieves **0.986 coherence** on the EISV
-expression-generation task while fitting in **~13 MB of JSON** with
+(LoRA on Qwen3-4B). On 1,080 held-out teacher-labelled windows it scores
+**0.998 expression coherence**, a near-saturated token-to-shape fit score
+(the rule-based baseline scores 0.500), while matching the teacher's exact
+pattern 47% and first token 37% of the time; see Results. It fits in **~13 MB of JSON** with
 **zero external dependencies** -- only Python stdlib required. Designed
 to run on a Raspberry Pi 4 (Lumen's physical host).
 
@@ -28,8 +30,8 @@ to run on a Raspberry Pi 4 (Lumen's physical host).
 | **Method** | Knowledge distillation (teacher-labeled soft targets) |
 | **Architecture** | 3 independent RandomForest classifiers (sklearn) |
 | **Input features** | 12 numeric (EISV means, deltas, accelerations) + 9 shape one-hot |
-| **Training data** | 4,320 teacher-labeled examples (9 shapes x 480 each) |
-| **Test data** | 1,080 held-out examples |
+| **Training data** | 4,320 teacher-labeled examples (467–499 per shape after the pattern-stratified split) |
+| **Test data** | 1,080 held-out examples (same stratified split as training) |
 | **Formats** | sklearn pickle (~22 MB) and zero-dependency JSON (~13 MB) |
 | **Target hardware** | Raspberry Pi 4 (1.5 GHz ARM, 4 GB RAM) |
 
@@ -52,24 +54,33 @@ token-1 twice).
 
 ## Results
 
-| Metric | Student (RF) | Teacher (Qwen3-4B LoRA) | Random Baseline |
-|---|---|---|---|
-| **Coherence** | **0.986** | 0.952 | 0.495 |
-| Token-1 agreement | 0.688 | -- | -- |
-| Pattern agreement | 0.652 | -- | -- |
-| Full agreement (all 3 match) | 0.403 | -- | -- |
+All figures are on the 1,080 held-out windows. Agreement means matching the
+teacher's label for the same window.
 
-> **Why does the student exceed the teacher?** The RandomForest decision
-> boundaries naturally cluster predictions toward high-affinity tokens for
-> each trajectory shape. While the student disagrees with the teacher on
-> exact token choices ~30% of the time, the tokens it picks are still
-> coherent -- they belong to the same affinity region of EISV space. The
-> coherence metric rewards any valid expression, not exact match.
->
-> The two coherence figures also come from different test sets: the
-> student's from 1,080 held-out teacher-labelled synthetic windows, the
-> teacher's from 500 real Lumen windows. Read the comparison as indicative,
-> not as a like-for-like result.
+| Metric | Student (RF) | Rule-based baseline |
+|---|---|---|
+| **Coherence** | **0.998** | 0.500 |
+| Token-1 agreement | 0.369 | -- |
+| Pattern agreement | 0.467 | -- |
+| Full agreement (all 3 match) | 0.090 | -- |
+
+The baseline is the shape-conditioned, affinity-weighted rule generator,
+sampled 10 times per window. It is not a uniform-random baseline.
+
+> **Reading these numbers.** Coherence rewards any token in the shape's
+> high-affinity region, so it is close to saturated. The student reaches it
+> while matching the teacher's exact choices only about a third to half of the
+> time: it reproduces the shape-to-token affinity structure, not the teacher's
+> specific choices. The teacher's 0.952 comes from 500 real Lumen windows, a
+> different test set, so the two coherence figures are not comparable.
+
+> **Correction (2026-11-29).** Earlier versions of this card reported
+> coherence 0.986 and agreement 0.688 / 0.652 / 0.403. The evaluation script
+> re-split the data without the stratification used in training, so 871 of
+> its 1,080 "held-out" rows were training rows. The figures above use the
+> true held-out split and match `training_metrics.json` (pattern 0.467,
+> token-1 0.369). Fixed in
+> [cirwel/eisv-lumen#10](https://github.com/cirwel/eisv-lumen/pull/10).
 
 ## Zero-Dependency Usage (recommended for edge)
 
@@ -86,8 +97,8 @@ result = student.predict("settled_presence", {
     "dE": 0.0, "dI": 0.0, "dS": 0.0, "dV": 0.0,
     "d2E": 0.0, "d2I": 0.0, "d2S": 0.0, "d2V": 0.0,
 })
-# result = {"pattern": "SINGLE", "eisv_tokens": ["~stillness~"],
-#           "token_1": "~stillness~", "token_2": "none"}
+# result = {"pattern": "REPETITION", "token_1": "~holding~",
+#           "token_2": "~holding~", "eisv_tokens": ["~holding~", "~holding~"]}
 ```
 
 Only `json` and `os` from the standard library are used. The inference
@@ -148,10 +159,14 @@ outputs/student_small/
 
 - **Distillation source**: Teacher (Qwen3-4B LoRA v6, 0.952 coherence
   on real Lumen trajectories)
-- **Data generation**: 4,320 synthetic EISV trajectories labeled by teacher
-  inference (480 per shape x 9 shapes), plus 1,080 held-out test examples
-- **Forest hyperparameters**: `n_estimators=100`, `max_depth=None`,
-  `random_state=42` (sklearn defaults)
+- **Data generation**: 5,400 EISV windows labeled by teacher inference
+  (600 per shape x 9 shapes; windows from the Hub dataset, which itself mixes
+  real and synthetic windows, plus locally generated synthetic backfill for rare
+  shapes; per-row provenance not recorded), split 4,320 train / 1,080 held-out,
+  stratified by pattern. The feature scaler was fitted on all 5,400 rows, so
+  the held-out rows are unseen by the forests but not by the scaler.
+- **Forest hyperparameters**: `n_estimators=50`, `max_depth=12`,
+  `class_weight="balanced"`, `random_state=42` (read from the saved pickles)
 - **Feature engineering**: 12 numeric features (4 EISV means + 4 first
   derivatives + 4 second derivatives) standardized via `StandardScaler`,
   plus 9-dimensional one-hot encoding of trajectory shape
