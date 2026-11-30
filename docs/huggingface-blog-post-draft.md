@@ -17,7 +17,7 @@ Lumen is a small embodied agent: a Raspberry Pi 4 with environmental sensors, a 
 We built three layers:
 
 1. **A dataset** of 20-step EISV trajectory windows from Lumen, each labelled with one of nine shapes: 20,655 real windows plus 11,526 synthetic ones.
-2. **A rule-based expression generator** with an online feedback loop. It records 0.933 coherence in its historical evaluation and runs on the Pi.
+2. **A rule-based expression generator** with an online feedback loop. It records 0.933 coherence in its historical evaluation and is now the on-device fallback when the student model is unavailable.
 3. **A Qwen3-4B LoRA teacher**, distilled into a **RandomForest student** small enough for the Pi. The teacher records 0.952 coherence on 500 real-derived windows. The published student keeps near-ceiling coherence on held-out teacher-labelled windows, but agrees with the teacher's exact choices much less often (details below).
 
 Those numbers need context, and most of this post supplies it. "Coherence" here is a token-to-shape fit score computed *given the supplied shape*. It is not a measure of safety or reasoning quality, and it is not UNITARES governance coherence. The teacher's evaluation windows have not been verified as disjoint from its training windows. The teacher and student numbers come from different test sets and are not a like-for-like comparison. The student's originally published agreement figures were inflated by a train/eval split mismatch; this post uses the corrected held-out figures.
@@ -131,7 +131,7 @@ The [repository README](https://github.com/CIRWEL/eisv-lumen) records the histor
 
 **What "coherence" means.** The score asks how well the generated tokens fit the affinities of the *supplied* shape. The shape label is an input, so the metric does not test whether a model can discover shapes itself, and it says nothing about safety, reasoning quality or the "correctness" of an expression in any deeper sense. The affinity table that defines the score is the same structure the rule generator samples from, and Layer 2 produces the teacher's training targets. High coherence from models trained on these targets is therefore partly a matter of construction. Reaching it still takes work; it does not settle the question.
 
-Layer 2 is deployed on Lumen's Pi as the interpretable baseline. <!-- VERIFY: current production status of Layer 2 and student_tiny on Lumen (README says deployed; not re-checked against the live Pi for this post). -->
+On Lumen today, Layer 2 is the interpretable fallback: expressions come from a distilled student model (below), and the rule generator and its feedback updates are used only when the student is unavailable.
 
 ---
 
@@ -222,7 +222,8 @@ There are three variants:
 |---|---:|---:|---|---|---|
 | `student` (full) | 200 | 20 | pickle | ~221 MB | not recorded in repo outputs |
 | `student_small`, the [published Hub model](https://huggingface.co/hikewa/eisv-lumen-student) | 50 (balanced class weights) | 12 | pickle / JSON | ~22 MB / ~13 MB | 0.998 (held-out; see below) |
-| `student_tiny`, deployed on Lumen's Pi | 20 | 8 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
+| `student_tiny` (eisv-lumen research artifact) | 20 | 8 | pickle / JSON | ~2.5 MB / ~1.5 MB exported | not recorded in repo outputs |
+| v2 student, deployed on Lumen (anima-mcp `data/student_model/`) | 20 | 8 | — | — | not recorded |
 
 On the published student's true held-out split (1,080 teacher-labelled windows, the same rows recorded in `outputs/student_small/training_metrics.json`). "Held out" here means unseen by the forests: the feature scaler was fitted on all 5,400 rows.
 
@@ -239,7 +240,15 @@ On the published student's true held-out split (1,080 teacher-labelled windows, 
 
 **What the numbers say.** Coherence stays near 1.0 while agreement with the teacher is low: the student matches the teacher's first token about 37% of the time and all three outputs about 9% of the time. The coherence metric is nearly saturated by construction. It is conditioned on the supplied shape, which the student receives as a one-hot input, and any high-affinity token for that shape scores well. So the student reproduces the shape-to-affinity structure, not the teacher's specific choices. Its coherence should not be read as fidelity to the teacher, and it says nothing about the student beating or generalising better than the teacher. The teacher's 0.952 comes from a different set (500 real-derived windows with 4-step inputs) in any case.
 
-The deployed `student_tiny` trades accuracy for size. Its recorded agreement with teacher labels on its 1,080-window held-out split is pattern 0.406 and token-1 0.319 (`outputs/student_tiny/training_metrics.json`). We have not recorded a coherence score for it.
+`student_tiny` trades accuracy for size. Its recorded agreement with teacher labels on its 1,080-window held-out split is pattern 0.406 and token-1 0.319 (`outputs/student_tiny/training_metrics.json`). We have not recorded a coherence score for it.
+
+**What actually runs on Lumen is a retrained variant, not `student_tiny`.** The deployed model lives in [anima-mcp](https://github.com/CIRWEL/anima-mcp) as `data/student_model/`. It was built by `scripts/retrain_trajectory_student.py` from eisv-lumen's train and export code (pinned and hash-checked) and the same teacher outputs. It is the same size class as `student_tiny` (20 trees, depth 8), but it uses a different feature contract (v2):
+
+- only the four window means (`mean_E`, `mean_I`, `mean_S`, `mean_V`), with the per-second derivative features dropped;
+- V recomputed as E − I, a signed valence;
+- the shape `void_rising` renamed `valence_rising`.
+
+Its own held-out agreement with teacher labels (stratified split, from its training manifest) is pattern 0.401 and token-1 0.344. No coherence score is recorded for it.
 
 Zero-dependency usage, abbreviated from the student card:
 
@@ -285,14 +294,14 @@ result = student.predict("settled_presence", {
 
 - **A disjoint real-data evaluation**: time-block splits fixed before training, with a pinned dataset revision. This is the most important step, because it decides what the 0.952 actually means.
 - **Longer input windows** (15–20 steps) for the teacher, so its inputs and labels match the 20-step shapes in the dataset rather than short-window shapes.
-- **Coherence and agreement for the deployed `student_tiny`** and the full student on a shared test set with the teacher, plus a metric that is not saturated by construction.
+- **Coherence and agreement for the deployed v2 student**, `student_tiny` and the full student on a shared test set with the teacher, plus a metric that is not saturated by construction.
 - **On-device comparison** of Layer 2 against the student over weeks of operation, and human ratings of expressiveness.
 
 ---
 
 ## Closing
 
-EISV-Lumen is a small, end-to-end, open pipeline. Sensor-derived state windows from a real device become shape labels, a rule-based voice, a fine-tuned teacher and a JSON-serialised student that runs on the same Raspberry Pi. The teacher's recorded result on real-derived windows is encouraging but not yet a held-out result. The student shows that a model this small can reproduce the shape-to-affinity structure for a supplied shape, though not the teacher's specific choices. What it means for Lumen to "voice" its state is deliberately modest: a few primitive tokens that fit the direction its sensor-derived coordinates are moving.
+EISV-Lumen is a small, end-to-end, open pipeline. Sensor-derived state windows from a real device become shape labels, a rule-based voice, a fine-tuned teacher and a small distilled student, a retrained variant of which runs on the same Raspberry Pi. The teacher's recorded result on real-derived windows is encouraging but not yet a held-out result. The student shows that a model this small can reproduce the shape-to-affinity structure for a supplied shape, though not the teacher's specific choices. What it means for Lumen to "voice" its state is deliberately modest: a few primitive tokens that fit the direction its sensor-derived coordinates are moving.
 
 The [code](https://github.com/CIRWEL/eisv-lumen), [data](https://huggingface.co/datasets/hikewa/unitares-eisv-trajectories), [teacher](https://huggingface.co/hikewa/eisv-lumen-teacher), [student](https://huggingface.co/hikewa/eisv-lumen-student) and [demo](https://huggingface.co/spaces/hikewa/eisv-lumen-explorer) are all open. Corrections and critiques are welcome on the [issue tracker](https://github.com/CIRWEL/eisv-lumen/issues).
 
